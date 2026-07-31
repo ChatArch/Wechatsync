@@ -133,59 +133,78 @@ export class ZhihuAdapter extends CodeAdapter {
       const draftId = createData.id
       logger.debug('Draft created:', draftId)
 
-      // 2. 使用预处理好的 HTML（Content Script 已处理代码块、图片、特殊标签等）
-      // 知乎使用 HTML 格式
-      let content = article.html || ''
-
-      // 3. 处理图片（section → div 转换已在 preprocessConfig 中处理）
-      content = await this.processImages(
-        content,
-        (src) => this.uploadImageByUrl(src),
-        {
-          skipPatterns: ['zhimg.com', 'pic1.zhimg.com', 'pic2.zhimg.com', 'pic3.zhimg.com', 'pic4.zhimg.com'],
-          onProgress: options?.onImageProgress,
-        }
-      )
-
-      // 4. 知乎特定的内容转换
-      content = this.transformContent(content)
-
-      // 5. 更新草稿内容
-      const updateResponse = await this.runtime.fetch(
-        `https://zhuanlan.zhihu.com/api/articles/${draftId}/draft`,
-        {
-          method: 'PATCH',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-requested-with': 'fetch',
-          },
-          body: JSON.stringify({
-            title: article.title,
-            content: content,
-          }),
-        }
-      )
-
-      // 检查更新响应 (PATCH 可能返回空响应或 204)
-      if (!updateResponse.ok) {
-        const updateText = await updateResponse.text()
-        logger.error('Update draft failed:', updateResponse.status, updateText)
-        throw new Error(`更新草稿失败: ${updateResponse.status}`)
-      }
-
-      logger.debug('Draft updated, status:', updateResponse.status)
-
-      const draftUrl = `https://zhuanlan.zhihu.com/p/${draftId}/edit`
-
-      return this.createResult(true, {
-        postId: draftId,
-        postUrl: draftUrl,
-        draftOnly: options?.draftOnly ?? true,
-      })
+      return await this.updateDraft(draftId, article, options)
     }).catch((error) => this.createResult(false, {
       error: (error as Error).message,
     }))
+  }
+
+  /** 更新已有知乎草稿，不创建新的草稿 ID */
+  async update(postId: string, article: Article, options?: PublishOptions): Promise<SyncResult> {
+    if (!/^\d+$/.test(postId)) {
+      return this.createResult(false, { error: '无效的知乎草稿 ID' })
+    }
+
+    return this.withHeaderRules(this.HEADER_RULES, async () => {
+      logger.info('Updating existing draft:', postId)
+      return await this.updateDraft(postId, article, options)
+    }).catch((error) => this.createResult(false, {
+      error: (error as Error).message,
+    }))
+  }
+
+  private async updateDraft(
+    draftId: string,
+    article: Article,
+    options?: PublishOptions
+  ): Promise<SyncResult> {
+
+    // 使用预处理好的 HTML（Content Script 已处理代码块、图片、特殊标签等）
+    let content = article.html || ''
+
+    content = await this.processImages(
+      content,
+      (src) => this.uploadImageByUrl(src),
+      {
+        skipPatterns: ['zhimg.com', 'pic1.zhimg.com', 'pic2.zhimg.com', 'pic3.zhimg.com', 'pic4.zhimg.com'],
+        onProgress: options?.onImageProgress,
+      }
+    )
+
+    content = this.transformContent(content)
+
+    const updateResponse = await this.runtime.fetch(
+      `https://zhuanlan.zhihu.com/api/articles/${draftId}/draft`,
+      {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-requested-with': 'fetch',
+        },
+        body: JSON.stringify({
+          title: article.title,
+          content,
+        }),
+      }
+    )
+
+    // PATCH 可能返回空响应或 204。
+    if (!updateResponse.ok) {
+      const updateText = await updateResponse.text()
+      logger.error('Update draft failed:', updateResponse.status, updateText)
+      throw new Error(`更新草稿失败: ${updateResponse.status}`)
+    }
+
+    logger.debug('Draft updated, status:', updateResponse.status)
+
+    const draftUrl = `https://zhuanlan.zhihu.com/p/${draftId}/edit`
+
+    return this.createResult(true, {
+      postId: draftId,
+      postUrl: draftUrl,
+      draftOnly: options?.draftOnly ?? true,
+    })
   }
 
   /**
@@ -197,23 +216,56 @@ export class ZhihuAdapter extends CodeAdapter {
     // 1. 转换表格格式 - 知乎 Draft.js 编辑器需要特定格式
     result = this.transformTables(result)
 
-    // 2. 图片格式 - 知乎需要 figure 包裹
-    result = result.replace(
-      /<img([^>]+)src="([^"]+)"([^>]*)>/gi,
-      '<figure><img$1src="$2"$3></figure>'
-    )
+    // 2. 将 Markdown LaTeX 转为知乎公式图片格式。
+    result = this.transformFormulas(result)
 
-    // 3. 代码块格式
+    // 3. 普通图片需要 figure 包裹；公式图片必须保持 inline/block 语义。
+    result = result.replace(/<img\b[^>]*>/gi, (image) => {
+      return /\beeimg=["'][12]["']/i.test(image) ? image : `<figure>${image}</figure>`
+    })
+
+    // 4. 代码块格式
     result = result.replace(
       /<pre><code class="language-(\w+)">/gi,
       '<pre lang="$1"><code>'
     )
 
-    // 4. 移除微信样式属性 (但保留知乎的 data-draft-* 属性)
+    // 5. 移除微信样式属性 (但保留知乎的 data-draft-* 属性)
     result = result.replace(/\s*data-(?!draft)[a-z-]+="[^"]*"/gi, '')
     result = result.replace(/\s*style="[^"]*"/gi, '')
 
     return result
+  }
+
+  /** 将行内/块级 LaTeX 转为知乎原生公式图片，忽略代码块。 */
+  private transformFormulas(html: string): string {
+    const codeBlocks: string[] = []
+    let result = html.replace(/<pre\b[\s\S]*?<\/pre>/gi, (block) => {
+      const index = codeBlocks.push(block) - 1
+      return `@@WECHATSYNC_CODE_BLOCK_${index}@@`
+    })
+
+    const equationImage = (latex: string, display: boolean): string => {
+      const normalized = latex.trim()
+      const encoded = encodeURIComponent(normalized)
+      const alt = normalized
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+      return `<img eeimg="${display ? '2' : '1'}" src="//www.zhihu.com/equation?tex=${encoded}" alt="${alt}">`
+    }
+
+    result = result.replace(/\$\$([\s\S]+?)\$\$/g, (_match, latex) => {
+      return equationImage(latex, true)
+    })
+    result = result.replace(/\$([^$\n]+?)\$/g, (_match, latex) => {
+      return equationImage(latex, false)
+    })
+
+    return result.replace(/@@WECHATSYNC_CODE_BLOCK_(\d+)@@/g, (_match, index) => {
+      return codeBlocks[Number(index)] || ''
+    })
   }
 
   /**

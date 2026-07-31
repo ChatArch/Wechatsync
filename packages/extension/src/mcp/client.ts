@@ -8,7 +8,7 @@ import {
 } from '../adapters'
 import { markdownToHtml } from '@wechatsync/core'
 import { createLogger } from '../lib/logger'
-import { performSync } from '../background/sync-service'
+import { performSync, performUpdate } from '../background/sync-service'
 
 const logger = createLogger('MCPClient')
 
@@ -320,6 +320,42 @@ class McpClient {
         const platform = params?.platform as string
         if (!platform) throw new Error('Missing platform parameter')
         return await checkPlatformAuth(platform)
+      }
+
+      case 'updateArticle': {
+        const platform = params?.platform as string
+        const postId = params?.postId as string
+        const articleData = params?.article as {
+          title: string
+          content?: string
+          markdown?: string
+          cover?: string
+        }
+
+        if (!platform) throw new Error('Missing platform parameter')
+        if (!postId) throw new Error('Missing postId parameter')
+        if (!articleData?.title) throw new Error('Missing article title')
+        if (!articleData?.markdown && !articleData?.content) {
+          throw new Error('Missing article content (markdown or content required)')
+        }
+
+        let htmlContent = articleData.content || ''
+        const markdown = articleData.markdown || ''
+        if (markdown) {
+          htmlContent = markdownToHtml(markdown)
+        }
+
+        return await performUpdate(
+          {
+            title: articleData.title,
+            content: htmlContent,
+            html: htmlContent,
+            markdown,
+            cover: articleData.cover,
+          },
+          platform,
+          postId
+        )
       }
 
       case 'syncArticle': {

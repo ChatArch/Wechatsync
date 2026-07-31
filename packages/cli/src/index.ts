@@ -19,6 +19,7 @@ import { ExtensionBridge } from '@wechatsync/mcp-server/bridge'
 import type { PlatformInfo, SyncResult } from '@wechatsync/mcp-server/bridge'
 
 const WS_PORT = parseInt(process.env.SYNC_WS_PORT || '9527', 10)
+const BIND_HOST = process.env.SYNC_BIND_HOST || '0.0.0.0'
 
 // 官网和安装地址
 const WEBSITE_URL = 'https://www.wechatsync.com'
@@ -114,17 +115,44 @@ const MIME_TYPES: Record<string, string> = {
   '.bmp': 'image/bmp',
 }
 
+/** Mask fenced code blocks without changing source offsets. */
+function maskFencedCodeBlocks(content: string): string {
+  const lines = content.match(/[^\n]*(?:\n|$)/g) || []
+  let fenceChar = ''
+  let fenceLength = 0
+
+  return lines.map((line) => {
+    const body = line.replace(/[\r\n]+$/, '')
+    if (!fenceChar) {
+      const opening = body.match(/^ {0,3}(`{3,}|~{3,})/)
+      if (!opening) return line
+      fenceChar = opening[1][0]
+      fenceLength = opening[1].length
+      return line.replace(/[^\r\n]/g, ' ')
+    }
+
+    const closing = new RegExp(`^ {0,3}${fenceChar}{${fenceLength},}\\s*$`).test(body)
+    const masked = line.replace(/[^\r\n]/g, ' ')
+    if (closing) {
+      fenceChar = ''
+      fenceLength = 0
+    }
+    return masked
+  }).join('')
+}
+
 /**
  * 查找内容中的本地图片引用
  */
 function findLocalImages(content: string, basePath: string): LocalImage[] {
   const images: LocalImage[] = []
   const seen = new Set<string>()
+  const searchableContent = maskFencedCodeBlocks(content)
 
   // Markdown 图片: ![alt](path)
   const mdImageRegex = /!\[[^\]]*\]\(([^)]+)\)/g
   let match
-  while ((match = mdImageRegex.exec(content)) !== null) {
+  while ((match = mdImageRegex.exec(searchableContent)) !== null) {
     const imgPath = match[1].trim()
     // 跳过网络图片和 data URI
     if (imgPath.startsWith('http://') || imgPath.startsWith('https://') || imgPath.startsWith('data:')) {
@@ -142,7 +170,7 @@ function findLocalImages(content: string, basePath: string): LocalImage[] {
 
   // HTML 图片: <img src="path">
   const htmlImageRegex = /<img[^>]+src=["']([^"']+)["'][^>]*>/gi
-  while ((match = htmlImageRegex.exec(content)) !== null) {
+  while ((match = htmlImageRegex.exec(searchableContent)) !== null) {
     const imgPath = match[1].trim()
     if (imgPath.startsWith('http://') || imgPath.startsWith('https://') || imgPath.startsWith('data:')) {
       continue
@@ -552,7 +580,7 @@ async function detectPortProcess(port: number): Promise<string | null> {
  * 创建并连接 Bridge
  */
 async function createBridge(): Promise<ExtensionBridge | null> {
-  const bridge = new ExtensionBridge(WS_PORT, { silent: true })
+  const bridge = new ExtensionBridge(WS_PORT, { silent: true, host: BIND_HOST })
   const timeout = connectionTimeout
 
   // 注册信号处理，确保进程退出时释放端口
@@ -632,6 +660,7 @@ program
   .option('-p, --platforms <platforms>', '目标平台，逗号分隔', 'zhihu,juejin')
   .option('-t, --title <title>', '文章标题（默认从文件提取）')
   .option('--cover <url>', '封面图 URL 或本地路径')
+  .option('--post-id <id>', '更新目标平台的既有草稿/文章 ID（仅支持单个平台）')
   .option('--dry-run', '仅显示将要执行的操作，不实际同步')
   .action(async (file: string, options) => {
     // 检查文件是否存在
@@ -676,6 +705,10 @@ program
     }
 
     const platforms = options.platforms.split(',').map((p: string) => p.trim().toLowerCase())
+    if (options.postId && platforms.length !== 1) {
+      console.error(chalk.red('--post-id 只能与单个平台一起使用'))
+      process.exit(1)
+    }
 
     // 准备内容
     const markdown = parsed.format === 'markdown' ? parsed.content : undefined
@@ -690,6 +723,9 @@ program
     console.log(`  内容: ${chalk.gray(parsed.content.length + ' 字符')}`)
     if (cover) {
       console.log(`  封面: ${chalk.cyan(cover.startsWith('data:') ? '(本地图片)' : cover)}`)
+    }
+    if (options.postId) {
+      console.log(`  更新目标: ${chalk.cyan(options.postId)}`)
     }
     console.log()
 
@@ -742,19 +778,30 @@ program
     }
 
     const syncSpinner = ora('正在同步...').start()
+    let syncExitCode = 0
+    const articlePayload = {
+      title,
+      markdown: processedMarkdown,
+      content: processedHtml,
+      cover,
+    }
 
     try {
-      const response = await bridge.request<{ results: SyncResult[]; syncId: string }>('syncArticle', {
-        platforms,
-        article: {
-          title,
-          markdown: processedMarkdown,
-          content: processedHtml,
-          cover,
-        },
-      })
-
-      const results = response.results || []
+      let results: SyncResult[]
+      if (options.postId) {
+        const result = await bridge.request<SyncResult>('updateArticle', {
+          platform: platforms[0],
+          postId: options.postId,
+          article: articlePayload,
+        })
+        results = [result]
+      } else {
+        const response = await bridge.request<{ results: SyncResult[]; syncId: string }>('syncArticle', {
+          platforms,
+          article: articlePayload,
+        })
+        results = response.results || []
+      }
 
       syncSpinner.stop()
       console.log()
@@ -766,7 +813,9 @@ program
           console.log(
             chalk.green('  ✓'),
             chalk.bold(result.platform),
-            result.draftOnly ? chalk.gray('(草稿)') : ''
+            options.postId
+              ? chalk.gray('(已更新草稿)')
+              : result.draftOnly ? chalk.gray('(草稿)') : ''
           )
           if (result.postUrl) {
             console.log(`    ${chalk.cyan(result.postUrl)}`)
@@ -778,16 +827,20 @@ program
       }
 
       const successCount = results.filter((r) => r.success).length
+      if (successCount !== results.length) {
+        syncExitCode = 1
+      }
       console.log()
       console.log(
         `同步完成: ${chalk.green(successCount + ' 成功')}, ${chalk.red((results.length - successCount) + ' 失败')}`
       )
     } catch (error) {
+      syncExitCode = 1
       syncSpinner.fail('同步失败')
       console.error(chalk.red((error as Error).message))
     } finally {
       bridge.stop()
-      process.exit(0)
+      process.exit(syncExitCode)
     }
   })
 

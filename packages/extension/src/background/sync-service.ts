@@ -6,6 +6,7 @@
  */
 import {
   syncToMultiplePlatforms,
+  getAdapter,
   getAllPlatformMetas,
   getPlatformPreprocessConfigs,
   type SyncDetailProgress,
@@ -21,6 +22,7 @@ export interface SyncResult {
   platform: string
   platformName?: string
   success: boolean
+  postId?: string
   postUrl?: string
   draftOnly?: boolean
   message?: string
@@ -443,6 +445,51 @@ export async function performSync(
   }
 
   return { results: allResults, syncId }
+}
+
+/**
+ * Update one existing platform draft/post. This path is fail-closed: it never
+ * falls back to publish() when the target ID or update capability is missing.
+ */
+export async function performUpdate(
+  article: {
+    title: string
+    content?: string
+    html?: string
+    markdown?: string
+    cover?: string
+  },
+  platform: string,
+  postId: string
+): Promise<SyncResult> {
+  if (!platform) throw new Error('Missing platform parameter')
+  if (!postId) throw new Error('Missing postId parameter')
+
+  const adapter = await getAdapter(platform)
+  if (!adapter) throw new Error(`Platform not found: ${platform}`)
+  if (typeof adapter.update !== 'function') {
+    throw new Error(`Platform ${platform} does not support updating an existing post`)
+  }
+
+  const rawHtml = article.html || article.content || ''
+  const markdown = article.markdown || ''
+  const configs = getPlatformPreprocessConfigs([platform])
+  configs[platform] = { ...configs[platform], keepStyles: true }
+  const preprocessed = rawHtml
+    ? await sendPreprocessMessage(rawHtml, [platform], configs)
+    : null
+  const platformContent = preprocessed?.[platform]
+
+  return await adapter.update(
+    postId,
+    {
+      title: article.title,
+      markdown: platformContent?.markdown || markdown,
+      html: platformContent?.html || rawHtml,
+      cover: article.cover,
+    },
+    { draftOnly: true }
+  )
 }
 
 /**
