@@ -12,7 +12,8 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "test:update-fail-closed": "pnpm --filter @wechatsync/mcp-server build && pnpm build && node scripts/verify-update-rpc-fail-closed.mjs"
   },
   "keywords": [
     "wechat",
