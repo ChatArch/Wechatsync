@@ -237,10 +237,10 @@ export class ZhihuAdapter extends CodeAdapter {
     return result
   }
 
-  /** 将行内/块级 LaTeX 转为知乎原生公式图片，忽略代码块。 */
+  /** 将行内/块级 LaTeX 转为知乎原生公式图片，忽略代码内容。 */
   private transformFormulas(html: string): string {
     const codeBlocks: string[] = []
-    let result = html.replace(/<pre\b[\s\S]*?<\/pre>/gi, (block) => {
+    let result = html.replace(/<(pre|code)\b[\s\S]*?<\/\1>/gi, (block) => {
       const index = codeBlocks.push(block) - 1
       return `@@WECHATSYNC_CODE_BLOCK_${index}@@`
     })
@@ -256,10 +256,12 @@ export class ZhihuAdapter extends CodeAdapter {
       return `<img eeimg="${display ? '2' : '1'}" src="//www.zhihu.com/equation?tex=${encoded}" alt="${alt}">`
     }
 
-    result = result.replace(/\$\$([\s\S]+?)\$\$/g, (_match, latex) => {
+    result = result.replace(/(?<!\\)\$\$([\s\S]+?)\$\$(?!\$)/g, (_match, latex) => {
       return equationImage(latex, true)
     })
-    result = result.replace(/\$([^$\n]+?)\$/g, (_match, latex) => {
+    // Require non-space content at both delimiter edges. Besides matching the
+    // usual `$x + y$` form, this avoids treating `$5 to $10` as one formula.
+    result = result.replace(/(?<![$\\])\$(?!\$|\s)([^$\n]*?\S)(?<!\\)\$(?!\$)/g, (_match, latex) => {
       return equationImage(latex, false)
     })
 

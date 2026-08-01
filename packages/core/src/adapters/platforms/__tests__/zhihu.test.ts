@@ -63,6 +63,9 @@ describe('ZhihuAdapter draft updates', () => {
         '<p>Inline $x^2 + y^2$ formula.</p>',
         '<p>$$E = mc^2$$</p>',
         '<pre><code>$not_a_formula$</code></pre>',
+        '<p>Inline code <code>$PATH$</code> is not a formula.</p>',
+        '<p>Price range $5 to $10 remains text.</p>',
+        '<p>Escaped \\$not_math\\$ remains text.</p>',
         '<table><thead><tr><th>A</th></tr></thead><tbody><tr><td>B</td></tr></tbody></table>',
       ].join(''),
     })
@@ -73,6 +76,10 @@ describe('ZhihuAdapter draft updates', () => {
     expect(payload.content).toContain('//www.zhihu.com/equation?tex=x%5E2%20%2B%20y%5E2')
     expect(payload.content).toContain('//www.zhihu.com/equation?tex=E%20%3D%20mc%5E2')
     expect(payload.content).toContain('<pre><code>$not_a_formula$</code></pre>')
+    expect(payload.content).toContain('<code>$PATH$</code>')
+    expect(payload.content).toContain('Price range $5 to $10 remains text.')
+    expect(payload.content).toContain('Escaped \\$not_math\\$ remains text.')
+    expect(payload.content.match(/eeimg=/g)).toHaveLength(2)
     expect(payload.content).toContain('data-draft-type="table"')
     expect(payload.content).not.toContain('<figure><img eeimg=')
   })
