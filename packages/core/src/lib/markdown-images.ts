@@ -4,17 +4,45 @@ export interface MarkdownImageMatch {
   src: string
 }
 
+/** Replace fenced code block characters with spaces while preserving offsets. */
+export function maskFencedCodeBlocks(markdown: string): string {
+  const lines = markdown.match(/[^\n]*(?:\n|$)/g) || []
+  let fenceChar = ''
+  let fenceLength = 0
+
+  return lines.map((line) => {
+    const body = line.replace(/[\r\n]+$/, '')
+    if (!fenceChar) {
+      const opening = body.match(/^ {0,3}(`{3,}|~{3,})/)
+      if (!opening) return line
+      fenceChar = opening[1][0]
+      fenceLength = opening[1].length
+      return line.replace(/[^\r\n]/g, ' ')
+    }
+
+    const closing = new RegExp(`^ {0,3}${fenceChar}{${fenceLength},}\\s*$`).test(body)
+    const masked = line.replace(/[^\r\n]/g, ' ')
+    if (closing) {
+      fenceChar = ''
+      fenceLength = 0
+    }
+    return masked
+  }).join('')
+}
+
 /**
- * 解析 Markdown 图片语法，支持可选标题和括号 URL
+ * 解析 Markdown 图片语法，支持可选标题和括号 URL。
+ * Fenced code blocks are ignored while source offsets remain stable.
  */
 export function parseMarkdownImages(markdown: string): MarkdownImageMatch[] {
+  const searchable = maskFencedCodeBlocks(markdown)
   const results: MarkdownImageMatch[] = []
-  const len = markdown.length
+  const len = searchable.length
   let i = 0
 
   const findClosingBracket = (start: number): number => {
     for (let j = start; j < len; j++) {
-      const ch = markdown[j]
+      const ch = searchable[j]
       if (ch === '\\') {
         j++
         continue
@@ -25,33 +53,33 @@ export function parseMarkdownImages(markdown: string): MarkdownImageMatch[] {
   }
 
   while (i < len) {
-    const start = markdown.indexOf('![', i)
+    const start = searchable.indexOf('![', i)
     if (start === -1) break
 
     const altStart = start + 2
     const altEnd = findClosingBracket(altStart)
-    if (altEnd === -1 || markdown[altEnd + 1] !== '(') {
+    if (altEnd === -1 || searchable[altEnd + 1] !== '(') {
       i = altStart
       continue
     }
 
     let k = altEnd + 2
-    while (k < len && /\s/.test(markdown[k])) k++
+    while (k < len && /\s/.test(searchable[k])) k++
 
     let url = ''
-    if (markdown[k] === '<') {
-      const close = markdown.indexOf('>', k + 1)
+    if (searchable[k] === '<') {
+      const close = searchable.indexOf('>', k + 1)
       if (close === -1) {
         i = altEnd + 1
         continue
       }
-      url = markdown.slice(k + 1, close)
+      url = searchable.slice(k + 1, close)
       k = close + 1
     } else {
       const urlStart = k
       let depth = 0
       while (k < len) {
-        const ch = markdown[k]
+        const ch = searchable[k]
         if (ch === '\\') {
           k += 2
           continue
@@ -66,7 +94,7 @@ export function parseMarkdownImages(markdown: string): MarkdownImageMatch[] {
         }
         k++
       }
-      url = markdown.slice(urlStart, k)
+      url = searchable.slice(urlStart, k)
     }
 
     if (!url) {
@@ -74,13 +102,13 @@ export function parseMarkdownImages(markdown: string): MarkdownImageMatch[] {
       continue
     }
 
-    while (k < len && /\s/.test(markdown[k])) k++
+    while (k < len && /\s/.test(searchable[k])) k++
 
-    if (k < len && (markdown[k] === '"' || markdown[k] === '\'')) {
-      const quote = markdown[k]
+    if (k < len && (searchable[k] === '"' || searchable[k] === '\'')) {
+      const quote = searchable[k]
       k++
       while (k < len) {
-        const ch = markdown[k]
+        const ch = searchable[k]
         if (ch === '\\') {
           k += 2
           continue
@@ -91,11 +119,11 @@ export function parseMarkdownImages(markdown: string): MarkdownImageMatch[] {
         }
         k++
       }
-      while (k < len && /\s/.test(markdown[k])) k++
-    } else if (k < len && markdown[k] === '(') {
+      while (k < len && /\s/.test(searchable[k])) k++
+    } else if (k < len && searchable[k] === '(') {
       k++
       while (k < len) {
-        const ch = markdown[k]
+        const ch = searchable[k]
         if (ch === '\\') {
           k += 2
           continue
@@ -106,10 +134,10 @@ export function parseMarkdownImages(markdown: string): MarkdownImageMatch[] {
         }
         k++
       }
-      while (k < len && /\s/.test(markdown[k])) k++
+      while (k < len && /\s/.test(searchable[k])) k++
     }
 
-    if (markdown[k] !== ')') {
+    if (searchable[k] !== ')') {
       i = altEnd + 1
       continue
     }

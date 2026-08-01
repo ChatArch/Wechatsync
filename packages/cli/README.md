@@ -33,7 +33,12 @@ wechatsync sync article.md -p juejin --cover https://example.com/cover.jpg
 
 # 预览（不实际同步）
 wechatsync sync article.md --dry-run
+
+# 更新同一篇已有知乎草稿（不会创建新草稿）
+wechatsync sync article.md -p zhihu --post-id 123456789
 ```
+
+`--post-id` 只能与单个平台一起使用，且目标 adapter 必须显式实现 update 能力；不支持或扩展版本不匹配时命令会失败，不会降级为新建文章。
 
 ### platforms - 查看平台
 
@@ -96,6 +101,7 @@ CLI 启动后监听 WebSocket 端口，等待 Chrome 扩展连接。
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
 | `SYNC_WS_PORT` | WebSocket 端口 | 9527 |
+| `SYNC_BIND_HOST` | WebSocket 与 companion HTTP API 的监听地址 | `0.0.0.0` |
 | `WECHATSYNC_TOKEN` | 安全验证 token | - |
 
 ## 远程桥接
@@ -126,6 +132,8 @@ MCP_TOKEN=your-token node packages/mcp-server/dist/index.js
 ```
 
 服务器默认监听 `0.0.0.0:9527`（所有网络接口），远程可直接连接。
+
+如果通过 SSH 隧道在同一台机器或远程浏览器节点使用，建议设置 `SYNC_BIND_HOST=127.0.0.1`，并通过隧道访问，避免 bridge 端口暴露到局域网或公网。
 
 **2. 本地浏览器** - 在 Chrome 扩展设置中：
 

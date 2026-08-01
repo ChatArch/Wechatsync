@@ -58,4 +58,5 @@ export type ExtensionMethod =
   | 'listPlatforms'
   | 'checkAuth'
   | 'syncArticle'
+  | 'updateArticle'
   | 'extractArticle'

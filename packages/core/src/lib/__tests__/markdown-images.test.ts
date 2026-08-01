@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseMarkdownImages } from '../markdown-images'
+import { parseMarkdownImages } from '../markdown-images.ts'
 
 describe('parseMarkdownImages', () => {
   it('parses basic markdown image', () => {
@@ -36,6 +36,21 @@ describe('parseMarkdownImages', () => {
     const matches = parseMarkdownImages(md)
     expect(matches).toHaveLength(1)
     expect(matches[0].src).toBe('https://example.com/a.png')
+  })
+
+  it('ignores image syntax inside fenced code blocks', () => {
+    const md = [
+      '```markdown',
+      '![code](./assets/code.png)',
+      '```',
+      '~~~html',
+      '<img src="./assets/example.png">',
+      '~~~',
+      '![real](./assets/real.png)',
+    ].join('\n')
+    const matches = parseMarkdownImages(md)
+    expect(matches).toHaveLength(1)
+    expect(matches[0].src).toBe('./assets/real.png')
   })
 
   it('parses multiple images and preserves order', () => {

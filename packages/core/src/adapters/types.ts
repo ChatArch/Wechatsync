@@ -142,7 +142,7 @@ export interface PlatformAdapter {
   getDrafts?(): Promise<Draft[]>
 
   /** 更新文章 (如果支持) */
-  update?(postId: string, article: Article): Promise<SyncResult>
+  update?(postId: string, article: Article, options?: PublishOptions): Promise<SyncResult>
 
   /** 删除文章 (如果支持) */
   delete?(postId: string): Promise<void>

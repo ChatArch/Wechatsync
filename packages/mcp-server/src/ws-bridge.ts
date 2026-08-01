@@ -12,6 +12,11 @@ import type { RequestMessage, ResponseMessage } from './types.js'
 // WebSocket 状态常量 (readyState: 1 = OPEN)
 const WS_OPEN = WebSocket.OPEN
 
+interface ExtensionBridgeOptions {
+  silent?: boolean
+  host?: string
+}
+
 export class ExtensionBridge {
   private wss: any = null
   private httpServer: http.Server | null = null
@@ -24,15 +29,19 @@ export class ExtensionBridge {
   }>()
   private requestTimeout = 360000 // 6 minutes (图片多时需要更长时间)
   private connectionResolvers: Array<() => void> = []
+  private clientConnectedAt = 0
+  private readonly connectionStabilityMs = 200
 
   // 安全验证 token（从环境变量读取，优先使用 WECHATSYNC_TOKEN）
   private token: string = process.env.WECHATSYNC_TOKEN || process.env.MCP_TOKEN || ''
 
   // 是否静默模式（CLI 使用时不输出日志）
   private silent: boolean = false
+  private host: string
 
-  constructor(private port: number = 9527, options?: { silent?: boolean }) {
+  constructor(private port: number = 9527, options?: ExtensionBridgeOptions) {
     this.silent = options?.silent ?? false
+    this.host = options?.host || process.env.SYNC_BIND_HOST || '0.0.0.0'
     if (!this.silent) {
       if (this.token) {
         console.error('[Bridge] Token authentication enabled')
@@ -49,7 +58,7 @@ export class ExtensionBridge {
     try {
       await this.startServer()
       this.isServerMode = true
-      if (!this.silent) console.error(`[Bridge] Running as PRIMARY (WebSocket: ${this.port}, HTTP: ${this.port + 1})`)
+      if (!this.silent) console.error(`[Bridge] Running as PRIMARY (WebSocket: ${this.host}:${this.port}, HTTP: ${this.host}:${this.port + 1})`)
     } catch (error: unknown) {
       if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
         this.isServerMode = false
@@ -66,10 +75,10 @@ export class ExtensionBridge {
   private startServer(): Promise<void> {
     return new Promise((resolve, reject) => {
       try {
-        this.wss = new WebSocketServer({ port: this.port })
+        this.wss = new WebSocketServer({ port: this.port, host: this.host })
 
         this.wss.on('listening', () => {
-          if (!this.silent) console.error(`[Bridge] WebSocket server listening on port ${this.port}`)
+          if (!this.silent) console.error(`[Bridge] WebSocket server listening on ${this.host}:${this.port}`)
           // WebSocket 启动成功后，启动 HTTP API
           this.startHttpApi()
             .then(resolve)
@@ -79,12 +88,18 @@ export class ExtensionBridge {
         this.wss.on('connection', (ws: any) => {
           if (!this.silent) console.error('[Bridge] Extension connected')
           this.client = ws
+          this.clientConnectedAt = Date.now()
 
-          // 通知等待连接的 Promise
-          for (const resolver of this.connectionResolvers) {
-            resolver()
-          }
-          this.connectionResolvers = []
+          // MV3 worker wake-up can briefly replace an existing socket. Wait
+          // until the newest connection remains open before releasing calls.
+          setTimeout(() => {
+            if (this.client === ws && ws.readyState === WS_OPEN) {
+              for (const resolver of this.connectionResolvers) {
+                resolver()
+              }
+              this.connectionResolvers = []
+            }
+          }, this.connectionStabilityMs)
 
           ws.on('message', (data: any) => {
             this.handleMessage(data.toString())
@@ -92,7 +107,10 @@ export class ExtensionBridge {
 
           ws.on('close', () => {
             if (!this.silent) console.error('[Bridge] Extension disconnected')
-            this.client = null
+            if (this.client === ws) {
+              this.client = null
+              this.clientConnectedAt = 0
+            }
           })
 
           ws.on('error', (error: Error) => {
@@ -157,8 +175,8 @@ export class ExtensionBridge {
       })
 
       const httpPort = this.port + 1
-      this.httpServer.listen(httpPort, () => {
-        if (!this.silent) console.error(`[Bridge] HTTP API listening on port ${httpPort}`)
+      this.httpServer.listen(httpPort, this.host, () => {
+        if (!this.silent) console.error(`[Bridge] HTTP API listening on ${this.host}:${httpPort}`)
         resolve()
       })
 
@@ -208,7 +226,11 @@ export class ExtensionBridge {
   waitForConnection(timeoutMs: number = 60000): Promise<void> {
     if (this.isServerMode) {
       // PRIMARY 模式：等待扩展 WebSocket 连接
-      if (this.client !== null && this.client.readyState === WS_OPEN) {
+      if (
+        this.client !== null
+        && this.client.readyState === WS_OPEN
+        && Date.now() - this.clientConnectedAt >= this.connectionStabilityMs
+      ) {
         return Promise.resolve()
       }
 

@@ -104,6 +104,9 @@ export WECHATSYNC_TOKEN="你的token"
 # 同步文章到多个平台
 wechatsync sync article.md -p zhihu,juejin,csdn
 
+# 更新同一篇已有知乎草稿（单平台、fail-closed）
+wechatsync sync article.md -p zhihu --post-id 123456789
+
 # 查看平台登录状态
 wechatsync platforms --auth
 
